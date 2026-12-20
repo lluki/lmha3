@@ -352,7 +352,7 @@ async function renderOverview() {
             // Offline detection (5 minutes threshold)
             const lastFeedback = d.last_feedback_time ? new Date(d.last_feedback_time).getTime() : 0;
             const isHealthy = (Date.now() - lastFeedback) < (5 * 60 * 1000);
-            const healthStatus = isHealthy ? "Yes" : `No, ${formatDateTime(d.last_feedback_time)}`;
+            const healthStatus = isHealthy ? "Yes" : `<strong style="color: darkred;">No</strong>, last seen: ${formatDateTime(d.last_feedback_time)}`;
             
             // Mode detection
             const schObj = d.scheduling_type;
