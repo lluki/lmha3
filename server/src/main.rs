@@ -587,13 +587,19 @@ fn main() {
             (GET) (/api/devices) => {
                 if let Some(user) = get_user(request, &state) {
                     let mut db = state.db.lock().unwrap();
-                    let house = db.get_house(user.house_id).ok().flatten();
-                    let deadline = house.map(|h| h.day_deadline).unwrap_or_else(|| chrono::NaiveTime::from_hms_opt(5, 0, 0).unwrap());
+                    let house_filter = if user.is_admin { None } else { Some(user.house_id) };
+                    let default_deadline = chrono::NaiveTime::from_hms_opt(5, 0, 0).unwrap();
+                    let house_deadlines: HashMap<Uuid, chrono::NaiveTime> = db.list_houses()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|h| (h.id, h.day_deadline))
+                        .collect();
 
-                    match db.list_devices(Some(user.house_id)) {
+                    match db.list_devices(house_filter) {
                         Ok(devices) => {
                             let mut results = Vec::new();
                             for d in devices {
+                                let deadline = house_deadlines.get(&d.house_id).copied().unwrap_or(default_deadline);
                                 let runtime = db.calc_boiler_runtime_24h(d.id, deadline).unwrap_or(0);
                                 let mut d_json = serde_json::to_value(&d).unwrap();
                                 d_json.as_object_mut().unwrap().insert("runtime_24h".to_string(), json!(runtime));
@@ -628,7 +634,15 @@ fn main() {
                     };
 
                     let mut db = state.db.lock().unwrap();
-                    match db.create_device(tenant_id, &data.mqtt_topic, &data.name, user.house_id) {
+                    let house_id = match db.get_tenant(tenant_id) {
+                        Ok(Some(t)) => t.house_id,
+                        Ok(None) => return Response::text("Tenant not found").with_status_code(400),
+                        Err(e) => {
+                            error!("DB Error fetching tenant: {}", e);
+                            return Response::text("DB Error").with_status_code(500);
+                        }
+                    };
+                    match db.create_device(tenant_id, &data.mqtt_topic, &data.name, house_id) {
                         Ok(id) => Response::json(&json!({"status": "ok", "id": id})),
                         Err(e) => {
                             error!("DB Error creating device: {}", e);
@@ -767,7 +781,8 @@ fn main() {
                 if let Some(user) = get_user(request, &state) {
                     // Logic: Must be admin OR own the device
                     let mut db = state.db.lock().unwrap();
-                    let devices = db.list_devices(Some(user.house_id)).unwrap_or_default();
+                    let house_filter = if user.is_admin { None } else { Some(user.house_id) };
+                    let devices = db.list_devices(house_filter).unwrap_or_default();
                     let device = devices.into_iter().find(|d| d.id == id);
                     
                     if let Some(d) = device {
@@ -831,7 +846,8 @@ fn main() {
                 if let Some(user) = get_user(request, &state) {
                     let events_only = request.get_param("events_only").map(|v| v == "true").unwrap_or(false);
                     let mut db = state.db.lock().unwrap();
-                    match db.list_telemetry(user.house_id, 100, events_only) {
+                    let house_filter = if user.is_admin { None } else { Some(user.house_id) };
+                    match db.list_telemetry(house_filter, 100, events_only) {
                         Ok(t) => Response::json(&t),
                         Err(e) => {
                             error!("DB Error listing telemetry: {}", e);
@@ -863,7 +879,8 @@ fn main() {
             (POST) (/api/devices/{id: Uuid}/toggle) => {
                 if let Some(user) = get_user(request, &state) {
                     let mut db = state.db.lock().unwrap();
-                    let devices = db.list_devices(Some(user.house_id)).unwrap_or_default();
+                    let house_filter = if user.is_admin { None } else { Some(user.house_id) };
+                    let devices = db.list_devices(house_filter).unwrap_or_default();
                     if let Some(device) = devices.into_iter().find(|d| d.id == id && (user.is_admin || d.tenant_id == user.tenant_id)) {
                         let new_on = device.current_state != DeviceState::On;
                         let new_state = if new_on { DeviceState::On } else { DeviceState::Off };
@@ -928,16 +945,17 @@ fn main() {
 
                     // Calculation: House Deadline of the day before the chosen return date
                     let mut db = state.db.lock().unwrap();
-                    let house = db.get_house(user.house_id).ok().flatten();
-                    let deadline = house.map(|h| h.day_deadline).unwrap_or_else(|| chrono::NaiveTime::from_hms_opt(5, 0, 0).unwrap());
-
-                    let prep_day = return_date - chrono::Duration::days(1);
-                    let local_until = Local.from_local_datetime(&prep_day.and_hms_opt(deadline.hour(), deadline.minute(), 0).unwrap()).single()
-                        .expect("Ambiguous or invalid local time");
-                    let until = local_until.with_timezone(&chrono::Utc);
-
-                    let devices = db.list_devices(Some(user.house_id)).unwrap_or_default();
+                    let house_filter = if user.is_admin { None } else { Some(user.house_id) };
+                    let devices = db.list_devices(house_filter).unwrap_or_default();
                     if let Some(device) = devices.into_iter().find(|d| d.id == id && (user.is_admin || d.tenant_id == user.tenant_id)) {
+                        let house = db.get_house(device.house_id).ok().flatten();
+                        let deadline = house.map(|h| h.day_deadline).unwrap_or_else(|| chrono::NaiveTime::from_hms_opt(5, 0, 0).unwrap());
+
+                        let prep_day = return_date - chrono::Duration::days(1);
+                        let local_until = Local.from_local_datetime(&prep_day.and_hms_opt(deadline.hour(), deadline.minute(), 0).unwrap()).single()
+                            .expect("Ambiguous or invalid local time");
+                        let until = local_until.with_timezone(&chrono::Utc);
+
                         let new_scheduling = lmha_core::SchedulingType::ForceOff { until };
                         
                         if let Err(e) = db.update_device_scheduling(id, new_scheduling) {
@@ -1017,7 +1035,8 @@ fn main() {
             (GET) (/api/admin/devices/{id: Uuid}/scripts) => {
                 if let Some(user) = get_user(request, &state) {
                     let mut db = state.db.lock().unwrap();
-                    let devices = db.list_devices(Some(user.house_id)).unwrap_or_default();
+                    let house_filter = if user.is_admin { None } else { Some(user.house_id) };
+                    let devices = db.list_devices(house_filter).unwrap_or_default();
                     if let Some(device) = devices.into_iter().find(|d| d.id == id && (user.is_admin || d.tenant_id == user.tenant_id)) {
                         drop(db);
                         match send_rpc_sync(&state, &device.mqtt_topic, "Script.List", None) {
@@ -1043,7 +1062,8 @@ fn main() {
             (POST) (/api/admin/devices/{id: Uuid}/scripts/{script_id: u32}/start) => {
                 if let Some(user) = get_user(request, &state) {
                     let mut db = state.db.lock().unwrap();
-                    let devices = db.list_devices(Some(user.house_id)).unwrap_or_default();
+                    let house_filter = if user.is_admin { None } else { Some(user.house_id) };
+                    let devices = db.list_devices(house_filter).unwrap_or_default();
                     if let Some(device) = devices.into_iter().find(|d| d.id == id && (user.is_admin || d.tenant_id == user.tenant_id)) {
                         drop(db);
                         match send_rpc_sync(&state, &device.mqtt_topic, "Script.Start", Some(json!({"id": script_id}))) {
@@ -1069,7 +1089,8 @@ fn main() {
             (POST) (/api/admin/devices/{id: Uuid}/scripts/{script_id: u32}/stop) => {
                 if let Some(user) = get_user(request, &state) {
                     let mut db = state.db.lock().unwrap();
-                    let devices = db.list_devices(Some(user.house_id)).unwrap_or_default();
+                    let house_filter = if user.is_admin { None } else { Some(user.house_id) };
+                    let devices = db.list_devices(house_filter).unwrap_or_default();
                     if let Some(device) = devices.into_iter().find(|d| d.id == id && (user.is_admin || d.tenant_id == user.tenant_id)) {
                         drop(db);
                         match send_rpc_sync(&state, &device.mqtt_topic, "Script.Stop", Some(json!({"id": script_id}))) {
@@ -1095,7 +1116,8 @@ fn main() {
             (GET) (/api/admin/devices/{id: Uuid}/scripts/{script_id: u32}/code) => {
                 if let Some(user) = get_user(request, &state) {
                     let mut db = state.db.lock().unwrap();
-                    let devices = db.list_devices(Some(user.house_id)).unwrap_or_default();
+                    let house_filter = if user.is_admin { None } else { Some(user.house_id) };
+                    let devices = db.list_devices(house_filter).unwrap_or_default();
                     if let Some(device) = devices.into_iter().find(|d| d.id == id && (user.is_admin || d.tenant_id == user.tenant_id)) {
                         drop(db);
                         match send_rpc_sync(&state, &device.mqtt_topic, "Script.GetCode", Some(json!({"id": script_id}))) {
@@ -1121,7 +1143,8 @@ fn main() {
             (PUT) (/api/admin/devices/{id: Uuid}/scripts/{script_id: u32}/code) => {
                 if let Some(user) = get_user(request, &state) {
                     let mut db = state.db.lock().unwrap();
-                    let devices = db.list_devices(Some(user.house_id)).unwrap_or_default();
+                    let house_filter = if user.is_admin { None } else { Some(user.house_id) };
+                    let devices = db.list_devices(house_filter).unwrap_or_default();
                     if let Some(device) = devices.into_iter().find(|d| d.id == id && (user.is_admin || d.tenant_id == user.tenant_id)) {
                         drop(db);
                         let mut body = request.data().ok_or("Missing body").unwrap();

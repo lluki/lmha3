@@ -332,6 +332,10 @@ async function renderOverview() {
         houses.forEach(h => houseMap[h.id] = h);
 
         const userDevices = currentUser.is_admin ? devices : devices.filter(d => d.tenant_id === currentUser.tenant_id);
+        userDevices.sort((a, b) =>
+            (houseMap[a.house_id]?.name || '').localeCompare(houseMap[b.house_id]?.name || '')
+            || a.name.localeCompare(b.name)
+        );
         const content = document.getElementById('overview-content');
         if (!content) return;
         content.removeAttribute('aria-busy');
@@ -341,7 +345,7 @@ async function renderOverview() {
             return;
         }
 
-        let html = '<div class="grid">';
+        let html = '<div class="admin-grid">';
 
         for (const d of userDevices) {
             const house = houseMap[d.house_id];
@@ -370,7 +374,7 @@ async function renderOverview() {
                 <article>
                     <header>
                         <strong>${d.name}</strong>
-                        ${currentUser.is_admin ? `<br><small class="secondary" style="font-size: 0.7rem;">Owner: ${tenantMap[d.tenant_id] || 'Unknown'}</small>` : ''}
+                        ${currentUser.is_admin ? `<br><small class="secondary" style="font-size: 0.7rem;">${house ? house.name : 'Unknown'} · Owner: ${tenantMap[d.tenant_id] || 'Unknown'}</small>` : ''}
                     </header>
                     <div style="font-size: 0.9rem;">
                         <p style="margin-bottom: 0.5rem;"><strong>Healthy:</strong> ${healthStatus}</p>
@@ -717,7 +721,7 @@ async function renderTenantDetails(id, isEdit = false) {
 
 window.openTenantDetails = (id) => renderTenantDetails(id, false);
 
-function renderDeviceCard(d, tenantName) {
+function renderDeviceCard(d, tenantName, houseName) {
     const schObj = d.scheduling_type;
     const schType = (schObj && typeof schObj === 'object' ? schObj.type : schObj) || 'UNKNOWN';
     
@@ -742,6 +746,7 @@ function renderDeviceCard(d, tenantName) {
                 </div>
             </header>
             <div class="card-body">
+                <div>House: ${houseName || 'Unknown'}</div>
                 <div>Owner: ${tenantName}</div>
                 <div>Topic: ${d.mqtt_topic}</div>
             </div>
@@ -1350,8 +1355,11 @@ async function renderAdmin() {
         // Devices
         const devicesDiv = document.getElementById('admin-devices');
         devicesDiv.removeAttribute('aria-busy');
-        devices.sort((a, b) => a.name.localeCompare(b.name));
-        devicesDiv.innerHTML = devices.map(d => renderDeviceCard(d, tenantMap[d.tenant_id])).join('');
+        devices.sort((a, b) =>
+            (houseMap[a.house_id] || '').localeCompare(houseMap[b.house_id] || '')
+            || a.name.localeCompare(b.name)
+        );
+        devicesDiv.innerHTML = devices.map(d => renderDeviceCard(d, tenantMap[d.tenant_id], houseMap[d.house_id])).join('');
 
     } catch (e) {
         app.innerHTML += `<p style="color: red;">${e.message}</p>`;

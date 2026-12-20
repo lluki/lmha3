@@ -85,6 +85,22 @@ impl Db {
         })
     }
 
+    pub fn get_tenant(&mut self, id: Uuid) -> Result<Option<Tenant>, postgres::Error> {
+        let row = self.client.query_opt(
+            "SELECT id, username, password_hash, created_at, house_id, is_admin FROM tenants WHERE id = $1",
+            &[&id],
+        )?;
+
+        Ok(row.map(|row| Tenant {
+            id: row.get(0),
+            username: row.get(1),
+            password_hash: row.get(2),
+            created_at: row.get(3),
+            house_id: row.get(4),
+            is_admin: row.get(5),
+        }))
+    }
+
     pub fn create_session(&mut self, tenant_id: Uuid) -> Result<Uuid, postgres::Error> {
         let expires_at = Utc::now() + Duration::days(1);
         let id = Uuid::new_v4();
@@ -401,18 +417,29 @@ impl Db {
         ))
     }
 
-    pub fn list_telemetry(&mut self, house_id: Uuid, limit: i64, events_only: bool) -> Result<Vec<crate::Telemetry>, postgres::Error> {
-        let query = if events_only {
-            "SELECT timestamp, source::TEXT, device_id, value, metadata FROM telemetry 
-             WHERE house_id = $1 AND source = 'DEVICE_STATE'::telemetry_source
-             ORDER BY timestamp DESC LIMIT $2"
+    pub fn list_telemetry(&mut self, house_id: Option<Uuid>, limit: i64, events_only: bool) -> Result<Vec<crate::Telemetry>, postgres::Error> {
+        let rows = if let Some(hid) = house_id {
+            let query = if events_only {
+                "SELECT timestamp, source::TEXT, device_id, value, metadata FROM telemetry 
+                 WHERE house_id = $1 AND source = 'DEVICE_STATE'::telemetry_source
+                 ORDER BY timestamp DESC LIMIT $2"
+            } else {
+                "SELECT timestamp, source::TEXT, device_id, value, metadata FROM telemetry 
+                 WHERE house_id = $1
+                 ORDER BY timestamp DESC LIMIT $2"
+            };
+            self.client.query(query, &[&hid, &limit])?
         } else {
-            "SELECT timestamp, source::TEXT, device_id, value, metadata FROM telemetry 
-             WHERE house_id = $1
-             ORDER BY timestamp DESC LIMIT $2"
+            let query = if events_only {
+                "SELECT timestamp, source::TEXT, device_id, value, metadata FROM telemetry 
+                 WHERE source = 'DEVICE_STATE'::telemetry_source
+                 ORDER BY timestamp DESC LIMIT $1"
+            } else {
+                "SELECT timestamp, source::TEXT, device_id, value, metadata FROM telemetry 
+                 ORDER BY timestamp DESC LIMIT $1"
+            };
+            self.client.query(query, &[&limit])?
         };
-
-        let rows = self.client.query(query, &[&house_id, &limit])?;
 
         Ok(rows.into_iter().map(|row| crate::Telemetry {
             timestamp: row.get(0),
@@ -539,7 +566,7 @@ impl Db {
 
     pub fn update_device_config_admin(&mut self, id: Uuid, name: &str, mqtt_topic: &str, tenant_id: Uuid, expected_load: i32, device_runtime: i32) -> Result<(), postgres::Error> {
         self.client.execute(
-            "UPDATE devices SET name = $1, mqtt_topic = $2, tenant_id = $3, expected_load = $4, device_runtime = $5 WHERE id = $6",
+            "UPDATE devices SET name = $1, mqtt_topic = $2, tenant_id = $3, house_id = (SELECT house_id FROM tenants WHERE id = $3), expected_load = $4, device_runtime = $5 WHERE id = $6",
             &[&name, &mqtt_topic, &tenant_id, &expected_load, &device_runtime, &id],
         )?;
         Ok(())
