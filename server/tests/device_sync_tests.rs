@@ -270,10 +270,11 @@ fn test_lwt_sets_unknown_and_online_triggers_poll() {
     client.publish(format!("{}/online", device_topic), QoS::AtMostOnce, false, "false").unwrap();
     thread::sleep(Duration::from_millis(500));
 
-    // Verify state is UNKNOWN
+    // Verify state is UNKNOWN and offline LWT did not update last_feedback_time
     let devices_resp = agent.get(&format!("http://localhost:{}/api/devices", port)).set("Cookie", &cookie).call().unwrap();
     let devices: serde_json::Value = devices_resp.into_json().unwrap();
     assert_eq!(devices[0]["current_state"], "UNKNOWN");
+    assert!(devices[0]["last_feedback_time"].is_null(), "Offline LWT should not update last_feedback_time");
 
     // 4. Device comes online
     client.publish(format!("{}/online", device_topic), QoS::AtMostOnce, false, "true").unwrap();

@@ -2,7 +2,7 @@
 
 rustPlatform.buildRustPackage {
   pname = "lmha3";
-  version = "0.0.29";
+  version = "0.0.30";
 
   src = ./.;
 

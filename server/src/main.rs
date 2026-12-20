@@ -1639,7 +1639,10 @@ fn run_main_loop(state: Arc<AppState>) {
                         }
 
                         let mut db = state.db.lock().unwrap();
-                        let _ = db.update_device_feedback(base_topic);
+                        let is_offline_lwt = topic.ends_with("/online") && payload_str == "false";
+                        if !is_offline_lwt && !publish.retain {
+                            let _ = db.update_device_feedback(base_topic);
+                        }
 
                         if topic.ends_with("/online") {
                             if payload_str == "false" {
